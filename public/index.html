@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <title>HTTP Collector</title>
+    <style>
+        body { font-family: sans-serif; max-width: 800px; margin: 20px auto; padding: 0 20px; }
+        .block { border: 1px solid #ccc; padding: 15px; margin-bottom: 20px; border-radius: 5px; }
+        button { cursor: pointer; padding: 5px 10px; }
+        #progress-bar { width: 100%; bg-color: #f0f0f0; border: 1px solid #ccc; height: 20px; display: none; margin-top: 10px; }
+        #progress-fill { width: 0%; height: 100%; background-color: #4caf50; transition: width 0.1s; }
+        pre { background: #f4f4f4; padding: 10px; overflow-x: auto; max-height: 300px; }
+        .error { color: red; font-weight: bold; }
+    </style>
+</head>
+<body>
+
+    <div class="block">
+        <h3>Поиск URL по ключевому слову</h3>
+        <input type="text" id="keyword-input" placeholder="Введите javascript, node или html">
+        <button id="search-btn">Искать</button>
+        <div id="search-error" class="error"></div>
+        <ul id="url-list"></ul>
+    </div>
+
+    <div class="block">
+        <h3>Статус загрузки</h3>
+        <div id="status-text">Ожидание...</div>
+        <div id="progress-bar"><div id="progress-fill"></div></div>
+    </div>
+
+    <div class="block">
+        <h3>Сохраненный контент (Офлайн / LocalStorage)</h3>
+        <select id="saved-list"><option value="">-- Выберите сохраненный сайт --</option></select>
+        <button id="delete-btn">Удалить выбранное</button>
+    </div>
+
+    <div class="block">
+        <h3>Просмотр контента</h3>
+        <pre id="content-view">Здесь отобразится скачанный или сохраненный HTML-код.</pre>
+    </div>
+
+    <script>
+        const keywordInput = document.getElementById('keyword-input');
+        const searchBtn = document.getElementById('search-btn');
+        const urlList = document.getElementById('url-list');
+        const searchError = document.getElementById('search-error');
+        const statusText = document.getElementById('status-text');
+        const progressBar = document.getElementById('progress-bar');
+        const progressFill = document.getElementById('progress-fill');
+        const savedList = document.getElementById('saved-list');
+        const deleteBtn = document.getElementById('delete-btn');
+        const contentView = document.getElementById('content-view');
+
+        function updateSavedList() {
+            savedList.innerHTML = '<option value="">-- Выберите сохраненный сайт --</option>';
+            for (let i = 0; i < localStorage.length; i++) {
+                const key = localStorage.key(i);
+                const option = document.createElement('option');
+                option.value = key;
+                option.textContent = key;
+                savedList.appendChild(option);
+            }
+        }
+
+        searchBtn.addEventListener('click', async () => {
+            searchError.textContent = '';
+            urlList.innerHTML = '';
+            const keyword = keywordInput.value;
+            try {
+                const res = await fetch(`/api/search?keyword=${encodeURIComponent(keyword)}`);
+                const data = await res.json();
+                if (!res.ok) throw new Error(data.error || 'Ошибка поиска');
+                data.urls.forEach(url => {
+                    const li = document.createElement('li');
+                    li.textContent = url + ' ';
+                    const btn = document.createElement('button');
+                    btn.textContent = 'Скачать';
+                    btn.addEventListener('click', () => downloadUrl(url));
+                    li.appendChild(btn);
+                    urlList.appendChild(li);
+                });
+            } catch (err) {
+                searchError.textContent = err.message;
+            }
+        });
+
+        async function downloadUrl(url) {
+            statusText.textContent = 'Начало загрузки...';
+            progressBar.style.display = 'block';
+            progressFill.style.width = '0%';
+            contentView.textContent = '';
+
+            try {
+                const response = await fetch(`/api/download?url=${encodeURIComponent(url)}`);
+                const reader = response.body.getReader();
+                const decoder = new TextDecoder();
+                let buffer = '';
+
+                while (true) {
+                    const { done, value } = await reader.read();
+                    if (done) break;
+                    buffer += decoder.decode(value, { stream: true });
+                    const lines = buffer.split('\n');
+                    buffer = lines.pop();
+
+                    for (const line of lines) {
+                        if (!line.trim()) continue;
+                        const data = JSON.parse(line);
+                        if (data.type === 'progress') {
+                            statusText.textContent = `Загружено: ${data.downloadedBytes} байт из ${data.totalBytes || 'неизвестно'} (${data.progress}%)`;
+                            progressFill.style.width = `${data.progress}%`;
+                        } else if (data.type === 'success') {
+                            statusText.textContent = 'Загрузка успешно завершена и сохранена!';
+                            contentView.textContent = data.content;
+                            localStorage.setItem(url, data.content);
+                            updateSavedList();
+                        } else if (data.type === 'error') {
+                            throw new Error(data.message);
+                        }
+                    }
+                }
+            } catch (err) {
+                statusText.textContent = `Ошибка: ${err.message}`;
+                progressFill.style.backgroundColor = 'red';
+            }
+        }
+
+        savedList.addEventListener('change', () => {
+            const selectedUrl = savedList.value;
+            if (selectedUrl) {
+                contentView.textContent = localStorage.getItem(selectedUrl);
+            } else {
+                contentView.textContent = 'Здесь отобразится скачанный или сохраненный HTML-код.';
+            }
+        });
+
+        deleteBtn.addEventListener('click', () => {
+            const selectedUrl = savedList.value;
+            if (selectedUrl) {
+                localStorage.removeItem(selectedUrl);
+                contentView.textContent = 'Удалено.';
+                updateSavedList();
+            }
+        });
+
+        updateSavedList();
+    </script>
+</body>
+</html>
